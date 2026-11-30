@@ -9,7 +9,9 @@ SAN ?= -fsanitize=address,undefined -fno-omit-frame-pointer -g
 test:
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) $(SAN) tests/test_bytespan.cpp -o build/tests
+	$(CXX) $(CXXFLAGS) $(SAN) tests/test_edges.cpp -o build/edges
 	./build/tests
+	./build/edges
 
 demo:
 	@mkdir -p build
