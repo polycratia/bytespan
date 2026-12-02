@@ -272,6 +272,64 @@ void an_empty_payload_writes_just_its_count() {
     CHECK(r.expect_end());
 }
 
+// A default-constructed span carries no bytes and no pointer: data() is null.
+// memmove is undefined on a null pointer even for a count of zero — UBSan
+// calls it a nonnull-attribute violation — so a write of nothing has to be a
+// write of nothing, whatever room is left, including none at all. The writer
+// is still consulted first, so a poisoned one refuses it like any other call.
+void writing_an_empty_span_reaches_no_pointer() {
+    const std::span<const std::byte> nothing;
+    CHECK(nothing.data() == nullptr);
+
+    std::array<std::byte, 4> buffer{};
+    buffer.fill(std::byte{0xFF});
+
+    writer room{buffer};
+    CHECK(room.u8(0xAA));
+    CHECK(room.bytes(nothing));
+    CHECK(room.ok());
+    CHECK(room.written() == 1);
+    CHECK(buffer[1] == std::byte{0xFF});
+
+    // Full: nothing was wanted, so there was room for it.
+    writer full{std::span(buffer).first(1)};
+    CHECK(full.u8(0xBB));
+    CHECK(full.remaining() == 0);
+    CHECK(full.bytes(nothing));
+    CHECK(full.ok());
+    CHECK(full.written() == 1);
+
+    // Over an empty buffer both pointers are null and neither is reached.
+    const std::span<std::byte> no_buffer;
+    writer empty{no_buffer};
+    CHECK(empty.bytes(nothing));
+    CHECK(empty.ok());
+    CHECK(empty.written() == 0);
+    CHECK(empty.view().empty());
+
+    // Poisoned: the refusal comes from take(), as it does for any other write.
+    writer poisoned{std::span(buffer).first(1)};
+    CHECK(!poisoned.u16(0x0102, endian::big));
+    CHECK(!poisoned.bytes(nothing));
+    CHECK(poisoned.written() == 0);
+    CHECK(refused_with(poisoned.refused(), 0, reason::no_room, 2, 1));
+
+    // And the prefixed form, which writes the count and then that same
+    // nothing, still gets a field the reader reads back as empty.
+    std::array<std::byte, 2> counted{};
+    counted.fill(std::byte{0xFF});
+    writer prefixed{counted};
+    CHECK(prefixed.length_prefixed_u16(nothing, endian::big));
+    CHECK(prefixed.ok());
+    CHECK(prefixed.written() == 2);
+
+    reader r{prefixed.view()};
+    const auto body = r.length_prefixed_u16(endian::big);
+    CHECK(body.has_value());
+    CHECK(body->empty());
+    CHECK(r.expect_end());
+}
+
 // Slots need not nest: a block closed before the next one opens leaves no slot
 // innermost, and the one that follows starts the chain over.
 void slots_opened_in_sequence_each_close_on_their_own() {
@@ -365,6 +423,7 @@ int main() {
     a_payload_too_long_is_refused_as_such_even_without_the_room();
     a_length_prefixed_write_fits_room_that_is_exactly_enough();
     an_empty_payload_writes_just_its_count();
+    writing_an_empty_span_reaches_no_pointer();
     slots_opened_in_sequence_each_close_on_their_own();
     a_slot_closed_with_no_body_counts_zero();
     a_slot_cannot_be_closed_by_another_writer_over_the_same_buffer();

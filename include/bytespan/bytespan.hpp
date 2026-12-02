@@ -305,8 +305,16 @@ class writer {
     /// memmove, not memcpy: nothing stops a caller passing a span of this
     /// writer's own buffer — of view(), say — and overlapping memcpy is
     /// undefined rather than merely surprising.
+    ///
+    /// A write of nothing returns before the call rather than passing it a
+    /// count of zero: a default-constructed span has data() == nullptr, and
+    /// memmove is undefined on a null pointer even for zero bytes, which
+    /// UndefinedBehaviorSanitizer reports as a nonnull-attribute violation.
+    /// The writer is still consulted first, so a zero-length write is refused
+    /// on a poisoned writer exactly like every other call.
     bool bytes(std::span<const std::byte> source) noexcept {
         if (!take(source.size())) return false;
+        if (source.empty()) return true;
         std::memmove(out_.data() + offset_ - source.size(), source.data(), source.size());
         return true;
     }
@@ -404,6 +412,9 @@ class writer {
         return true;
     }
 
+    /// Always at least one byte wide, and only ever reached after take() found
+    /// the room for it, so the destination is a real pointer into a buffer
+    /// that exists.
     template <typename T>
     void store(std::size_t at, T value, endian order) noexcept {
         if constexpr (sizeof(T) > 1) {
