@@ -145,6 +145,26 @@ class reader {
         return read<std::uint64_t>(order);
     }
 
+    /// The same bytes read as two's complement. C++20 is the first standard to
+    /// require that representation and to define the conversion from the
+    /// unsigned value of the same width, so a signed field is the unsigned
+    /// read reinterpreted rather than something the implementation chooses.
+    [[nodiscard]] constexpr std::optional<std::int8_t> i8() noexcept {
+        return read_signed<std::int8_t>(endian::big);
+    }
+
+    [[nodiscard]] constexpr std::optional<std::int16_t> i16(endian order) noexcept {
+        return read_signed<std::int16_t>(order);
+    }
+
+    [[nodiscard]] constexpr std::optional<std::int32_t> i32(endian order) noexcept {
+        return read_signed<std::int32_t>(order);
+    }
+
+    [[nodiscard]] constexpr std::optional<std::int64_t> i64(endian order) noexcept {
+        return read_signed<std::int64_t>(order);
+    }
+
     /// Unsigned LEB128: seven bits to a byte, low group first, and only the
     /// canonical encoding. A value that can be spelled two ways is a value two
     /// parsers can disagree about, so a padded varint is refused rather than
@@ -232,6 +252,17 @@ class reader {
             value = static_cast<T>(value | static_cast<T>(group << shift));
         }
         return value;
+    }
+
+    /// Signedness is not a bounds question: the unsigned read of the same
+    /// width does the checking and this only reinterprets what it returned,
+    /// so there is still one place where a field's width is compared against
+    /// what is left.
+    template <typename S>
+    [[nodiscard]] constexpr std::optional<S> read_signed(endian order) noexcept {
+        const auto bits = read<std::make_unsigned_t<S>>(order);
+        if (!bits) return std::nullopt;
+        return static_cast<S>(*bits);
     }
 
     template <typename T>
@@ -323,6 +354,20 @@ class writer {
     bool u16(std::uint16_t value, endian order) noexcept { return put(value, order); }
     bool u32(std::uint32_t value, endian order) noexcept { return put(value, order); }
     bool u64(std::uint64_t value, endian order) noexcept { return put(value, order); }
+
+    /// Two's complement, which C++20 requires: the conversion to the unsigned
+    /// value of the same width is modular, so these write exactly the bytes
+    /// the reader's i8/i16/i32/i64 read back.
+    bool i8(std::int8_t value) noexcept { return u8(static_cast<std::uint8_t>(value)); }
+    bool i16(std::int16_t value, endian order) noexcept {
+        return u16(static_cast<std::uint16_t>(value), order);
+    }
+    bool i32(std::int32_t value, endian order) noexcept {
+        return u32(static_cast<std::uint32_t>(value), order);
+    }
+    bool i64(std::int64_t value, endian order) noexcept {
+        return u64(static_cast<std::uint64_t>(value), order);
+    }
 
     /// The minimal encoding the reader accepts, all or nothing: the groups are
     /// built first and written in one call, so a refusal leaves written() where

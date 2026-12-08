@@ -110,6 +110,14 @@ if (!r.ok()) return std::nullopt;   // short, long, or mangled — all one check
 **Silent endianness.** Byte order is a parameter, never a default. A parser that
 happens to work on this machine is not a parser.
 
+**Guesswork about sign.** `i8`/`i16`/`i32`/`i64` read two's complement, the only
+representation C++20 allows, and the conversion from the unsigned value of the
+same width is defined rather than implementation-defined. A signed field is the
+unsigned read of the same width reinterpreted, so the bounds check lives in one
+place and the signed and unsigned readers can never disagree about where the
+next field starts. The writer has the same four, writing the bytes the reader
+reads back — `-2` as a big-endian `i32` is `FF FF FF FE` and nothing else.
+
 ## What it says when it refused
 
 `ok()` is enough to decide what to do; it is not enough to write the log line.
@@ -190,10 +198,10 @@ The reader is `constexpr` throughout, so a parse of a `constexpr` input is
 evaluated while the file is being compiled. Core-language undefined behaviour
 cannot be reached during constant evaluation: a read that walked off the end of
 the span would be a compile error instead, on every compiler, with or without
-sanitizers. The `static_assert` block at the top of `tests/test_bytespan.cpp`
-uses that — a truncated `u32`, a length prefix that lies, an honest one, a
-trailing byte, a padded varint — and it covers exactly those inputs, not all
-inputs. The runtime tests still do the rest.
+sanitizers. The `static_assert` blocks at the top of the test files use that —
+a truncated `u32`, a length prefix that lies, an honest one, a trailing byte, a
+padded varint, a negative field and its two's complement bytes — and they cover
+exactly those inputs, not all inputs. The runtime tests still do the rest.
 
 An integer is assembled from its bytes in the order that was asked for, rather
 than copied in and swapped, so the reader never consults the host's byte order
@@ -242,13 +250,13 @@ Early, and small on purpose.
 
 | | |
 |---|---|
-| Reading | `u8`/`u16`/`u32`/`u64` in either byte order, raw spans, `skip`, length-prefixed payloads, canonical `varint_u64`, `expect_end` — all `constexpr` |
+| Reading | `u8`/`u16`/`u32`/`u64` and two's complement `i8`/`i16`/`i32`/`i64` in either byte order, raw spans, `skip`, length-prefixed payloads, canonical `varint_u64`, `expect_end` — all `constexpr` |
 | Writing | the same set, bounds-checked, with a prefix and its payload written in one call, plus length slots reserved and back-patched for bodies whose size is not known yet, and a view of what was written |
 | Refusing | reading: short input, trailing bytes, varints that are non-canonical or overflow 64 bits. Writing: no room, a payload too long to count in its prefix or slot, a slot closed out of order, twice, or on another buffer |
 | Reporting | `refused()`: the first refusal, with the offset of the field it refused, the reason, and the sizes that disagreed |
 | Resuming | not a feature — a refused cursor stays refused, and more bytes mean a new reader over the whole record |
-| Checking | runtime tests under ASan and UBSan, a sweep over every three-call sequence of reader calls, and a `static_assert` block the compiler evaluates |
-| Not yet | signed integers, floating point, bit-level fields, a `constexpr` writer, `std::expected` return type for C++23 users |
+| Checking | runtime tests under ASan and UBSan, a sweep over every three-call sequence of reader calls, and `static_assert` blocks the compiler evaluates |
+| Not yet | floating point, bit-level fields, zigzag varints, a `constexpr` writer, `std::expected` return type for C++23 users |
 
 ## Development
 

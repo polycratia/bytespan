@@ -10,8 +10,10 @@ test:
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) $(SAN) tests/test_bytespan.cpp -o build/tests
 	$(CXX) $(CXXFLAGS) $(SAN) tests/test_edges.cpp -o build/edges
+	$(CXX) $(CXXFLAGS) $(SAN) tests/test_signed.cpp -o build/signed
 	./build/tests
 	./build/edges
+	./build/signed
 
 demo:
 	@mkdir -p build
