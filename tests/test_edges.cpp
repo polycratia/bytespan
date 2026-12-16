@@ -330,6 +330,24 @@ void writing_an_empty_span_reaches_no_pointer() {
     CHECK(r.expect_end());
 }
 
+// The source may lie ahead of the cursor rather than behind it — a caller
+// moving a region of its own buffer backwards — which is the other half of the
+// overlap memcpy leaves undefined, so it has to come out right under ASan too.
+void the_writer_copies_a_source_that_lies_ahead_of_the_cursor() {
+    std::array<std::byte, 8> buffer{};
+    for (std::size_t i = 0; i < buffer.size(); ++i) {
+        buffer[i] = static_cast<std::byte>(i + 1);
+    }
+
+    writer w{buffer};
+    CHECK(w.bytes(std::span(buffer).subspan(2, 4)));
+    CHECK(w.ok());
+    CHECK(w.written() == 4);
+
+    const auto expected = raw({3, 4, 5, 6, 5, 6, 7, 8});
+    CHECK(std::equal(buffer.begin(), buffer.end(), expected.begin()));
+}
+
 // Slots need not nest: a block closed before the next one opens leaves no slot
 // innermost, and the one that follows starts the chain over.
 void slots_opened_in_sequence_each_close_on_their_own() {
@@ -412,6 +430,166 @@ void a_slot_cannot_be_closed_by_another_writer_over_the_same_buffer() {
     CHECK(buffer[1] == std::byte{0x00});
 }
 
+// Each slot carries its own parent, so depth is not fixed and widths need not
+// match: a u32 block over a u16 block over a u16 block, none of them starting
+// at offset zero, is three locals and nothing else. Each count covers the
+// bytes after its own field, which is exactly what the reader reads back.
+void slots_nest_to_any_depth_and_mix_widths() {
+    const auto payload = raw({0xAA, 0xBB});
+    std::array<std::byte, 64> buffer{};
+    writer w{buffer};
+
+    CHECK(w.u8(0x01));
+    const auto outer = w.open_u32();
+    CHECK(outer.has_value());
+    CHECK(w.u8(0x02));
+    const auto middle = w.open_u16();
+    CHECK(middle.has_value());
+    const auto inner = w.open_u16();
+    CHECK(inner.has_value());
+    CHECK(w.bytes(payload));
+    CHECK(w.close(*inner, endian::big));
+    CHECK(w.close(*middle, endian::big));
+    CHECK(w.close(*outer, endian::big));
+    CHECK(w.ok());
+    CHECK(w.written() == 12);
+
+    const auto expected = raw({0x01, 0x00, 0x00, 0x00, 0x07, 0x02, 0x00, 0x04, 0x00, 0x02,
+                               0xAA, 0xBB});
+    CHECK(std::equal(w.view().begin(), w.view().end(), expected.begin()));
+
+    reader r{w.view()};
+    CHECK(r.u8() == 0x01u);
+    const auto block = r.length_prefixed_u32(endian::big);
+    CHECK(block.has_value());
+    CHECK(block->size() == 7);
+    CHECK(r.expect_end());
+
+    reader level_two{*block};
+    CHECK(level_two.u8() == 0x02u);
+    const auto counted = level_two.length_prefixed_u16(endian::big);
+    CHECK(counted.has_value());
+    CHECK(counted->size() == 4);
+    CHECK(level_two.expect_end());
+
+    reader level_three{*counted};
+    const auto body = level_three.length_prefixed_u16(endian::big);
+    CHECK(body.has_value());
+    CHECK(body->size() == 2);
+    CHECK(std::equal(body->begin(), body->end(), payload.begin()));
+    CHECK(level_three.expect_end());
+}
+
+// A close hands the innermost place back to the slot's parent, so a block can
+// hold a run of sibling blocks: the second opens inside the outer one, and the
+// outer still closes over both.
+void a_closed_slot_hands_the_innermost_place_back_to_its_parent() {
+    std::array<std::byte, 32> buffer{};
+    writer w{buffer};
+
+    const auto outer = w.open_u16();
+    CHECK(outer.has_value());
+    const auto first = w.open_u16();
+    CHECK(first.has_value());
+    CHECK(w.u8(0xAA));
+    CHECK(w.close(*first, endian::big));
+    const auto second = w.open_u16();
+    CHECK(second.has_value());
+    CHECK(w.u8(0xBB));
+    CHECK(w.close(*second, endian::big));
+    CHECK(w.close(*outer, endian::big));
+    CHECK(w.ok());
+    CHECK(w.written() == 8);
+
+    const auto expected = raw({0x00, 0x06, 0x00, 0x01, 0xAA, 0x00, 0x01, 0xBB});
+    CHECK(std::equal(w.view().begin(), w.view().end(), expected.begin()));
+
+    reader r{w.view()};
+    const auto block = r.length_prefixed_u16(endian::big);
+    CHECK(block.has_value());
+    CHECK(block->size() == 6);
+    CHECK(r.expect_end());
+
+    reader siblings{*block};
+    const auto one = siblings.length_prefixed_u16(endian::big);
+    const auto two = siblings.length_prefixed_u16(endian::big);
+    CHECK(one.has_value());
+    CHECK(two.has_value());
+    CHECK(one->size() == 1);
+    CHECK(two->size() == 1);
+    CHECK((*one)[0] == std::byte{0xAA});
+    CHECK((*two)[0] == std::byte{0xBB});
+    CHECK(siblings.expect_end());
+}
+
+// And it hands it back only until the next open: a sibling that is still open
+// makes the outer block out of order again, however many closes came before.
+void an_outer_slot_cannot_close_over_a_sibling_that_is_still_open() {
+    std::array<std::byte, 32> buffer{};
+    writer w{buffer};
+
+    const auto outer = w.open_u16();
+    CHECK(outer.has_value());
+    const auto first = w.open_u16();
+    CHECK(first.has_value());
+    CHECK(w.close(*first, endian::big));
+
+    const auto second = w.open_u16();
+    CHECK(second.has_value());
+    CHECK(w.u8(0xAA));
+
+    CHECK(!w.close(*outer, endian::big));
+    CHECK(!w.ok());
+    CHECK(refused_with(w.refused(), 7, reason::bad_slot, 0, 0));
+}
+
+// close() consults the writer before the slot, so a writer poisoned by an
+// overrun keeps the refusal that explains the record rather than reporting the
+// close as a bad slot — and the field keeps the zeros open reserved.
+void a_poisoned_writer_refuses_a_close_without_rewriting_its_refusal() {
+    std::array<std::byte, 4> buffer{};
+    buffer.fill(std::byte{0xFF});
+
+    writer w{buffer};
+    const auto slot = w.open_u16();
+    CHECK(slot.has_value());
+    CHECK(!w.u32(0x01020304, endian::big));
+    CHECK(refused_with(w.refused(), 2, reason::no_room, 4, 2));
+
+    CHECK(!w.close(*slot, endian::big));
+    CHECK(!w.ok());
+    CHECK(refused_with(w.refused(), 2, reason::no_room, 4, 2));
+    CHECK(w.written() == 2);
+    CHECK(buffer[0] == std::byte{0x00});
+    CHECK(buffer[1] == std::byte{0x00});
+}
+
+// The limit a close checks is the field's own width, so a body a u16 could not
+// count is an ordinary block behind a u32 field.
+void a_u32_slot_counts_a_body_too_long_for_a_u16() {
+    std::vector<std::byte> buffer(70010);
+    const std::vector<std::byte> body(70000, std::byte{0xAB});
+
+    writer w{buffer};
+    const auto slot = w.open_u32();
+    CHECK(slot.has_value());
+    CHECK(w.bytes(body));
+    CHECK(w.close(*slot, endian::big));
+    CHECK(w.ok());
+    CHECK(w.written() == 70004);
+
+    CHECK(buffer[0] == std::byte{0x00});
+    CHECK(buffer[1] == std::byte{0x01});
+    CHECK(buffer[2] == std::byte{0x11});
+    CHECK(buffer[3] == std::byte{0x70});
+
+    reader r{w.view()};
+    const auto read_back = r.length_prefixed_u32(endian::big);
+    CHECK(read_back.has_value());
+    CHECK(read_back->size() == 70000);
+    CHECK(r.expect_end());
+}
+
 }  // namespace
 
 int main() {
@@ -424,8 +602,14 @@ int main() {
     a_length_prefixed_write_fits_room_that_is_exactly_enough();
     an_empty_payload_writes_just_its_count();
     writing_an_empty_span_reaches_no_pointer();
+    the_writer_copies_a_source_that_lies_ahead_of_the_cursor();
     slots_opened_in_sequence_each_close_on_their_own();
     a_slot_closed_with_no_body_counts_zero();
     a_slot_cannot_be_closed_by_another_writer_over_the_same_buffer();
+    slots_nest_to_any_depth_and_mix_widths();
+    a_closed_slot_hands_the_innermost_place_back_to_its_parent();
+    an_outer_slot_cannot_close_over_a_sibling_that_is_still_open();
+    a_poisoned_writer_refuses_a_close_without_rewriting_its_refusal();
+    a_u32_slot_counts_a_body_too_long_for_a_u16();
     return harness::report("bytespan edges");
 }
