@@ -2,7 +2,8 @@
 // the conversion from the unsigned value of the same width is defined rather
 // than implementation-defined, so the published bytes of a negative field have
 // exactly one reading — these tests check that reading against those bytes,
-// not against whatever the pair happens to agree on.
+// not against whatever the pair happens to agree on. Zigzag varints are held
+// to the same standard: one value, one spelling, checked byte for byte.
 #include "bytespan/bytespan.hpp"
 
 #include <algorithm>
@@ -42,7 +43,22 @@ constexpr bool a_signed_integer_is_its_two_s_complement_bytes() {
            why->wanted == 4 && why->available == 3;
 }
 
+// Zigzag alternates sign as the unsigned value counts up, which is what keeps
+// a small negative number as short as a small positive one.
+constexpr bool zigzag_varints_alternate_in_sign() {
+    constexpr std::array<std::byte, 4> input{std::byte{0x00}, std::byte{0x01},
+                                             std::byte{0x02}, std::byte{0x03}};
+    reader r{input};
+
+    if (r.varint_i64() != 0) return false;
+    if (r.varint_i64() != -1) return false;
+    if (r.varint_i64() != 1) return false;
+    if (r.varint_i64() != -2) return false;
+    return r.expect_end() && r.ok();
+}
+
 static_assert(a_signed_integer_is_its_two_s_complement_bytes());
+static_assert(zigzag_varints_alternate_in_sign());
 
 }  // namespace compile_time
 
@@ -147,11 +163,74 @@ void a_truncated_signed_read_is_refused_at_its_own_offset() {
     CHECK(buffer[1] == std::byte{0});
 }
 
+// The two ends of the type are the two largest zigzag values, one apart, so
+// they need all ten groups and differ only in the lowest bit of the first.
+void the_extreme_zigzag_varints_round_trip_through_their_exact_bytes() {
+    const struct {
+        std::int64_t value;
+        std::vector<std::byte> encoded;
+    } cases[] = {
+        {INT64_MAX, raw({0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01})},
+        {INT64_MIN, raw({0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01})},
+    };
+
+    for (const auto& one : cases) {
+        std::array<std::byte, 16> buffer{};
+        writer w{buffer};
+        CHECK(w.varint_i64(one.value));
+        CHECK(w.ok());
+        CHECK(w.written() == 10);
+        CHECK(std::equal(w.view().begin(), w.view().end(), one.encoded.begin(),
+                         one.encoded.end()));
+
+        reader r{one.encoded};
+        CHECK(r.varint_i64() == one.value);
+        CHECK(r.expect_end());
+        CHECK(r.ok());
+    }
+}
+
+// 0x81 0x00 is -1 written the long way. The signed read goes through the
+// unsigned one, so it is refused the same way and at the same place: the
+// varint's first byte, not the byte that padded it.
+void a_padded_zigzag_varint_is_refused_at_its_first_byte() {
+    const auto data = raw({0x2A, 0x81, 0x00});
+    reader r{data};
+
+    CHECK(r.u8() == 0x2Au);
+    CHECK(!r.varint_i64().has_value());
+    CHECK(!r.ok());
+    CHECK(r.offset() == 1);
+    CHECK(r.remaining() == 0);
+    CHECK(refused_with(r.refused(), 1, reason::non_canonical, 0, 2));
+}
+
+// -64 is the last negative value one byte can hold, so -65 needs two and a
+// writer with room for one writes neither of them.
+void a_zigzag_varint_without_room_writes_nothing() {
+    std::array<std::byte, 1> buffer{};
+    writer w{buffer};
+
+    CHECK(!w.varint_i64(-65));
+    CHECK(!w.ok());
+    CHECK(w.written() == 0);
+    CHECK(buffer[0] == std::byte{0});
+    CHECK(refused_with(w.refused(), 0, reason::no_room, 2, 1));
+
+    writer fits{buffer};
+    CHECK(fits.varint_i64(-64));
+    CHECK(fits.written() == 1);
+    CHECK(buffer[0] == std::byte{0x7F});
+}
+
 }  // namespace
 
 int main() {
     signed_integers_read_their_two_s_complement_bytes();
     signed_integers_round_trip_through_the_writer();
     a_truncated_signed_read_is_refused_at_its_own_offset();
+    the_extreme_zigzag_varints_round_trip_through_their_exact_bytes();
+    a_padded_zigzag_varint_is_refused_at_its_first_byte();
+    a_zigzag_varint_without_room_writes_nothing();
     return harness::report("bytespan signed");
 }

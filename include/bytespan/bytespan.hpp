@@ -198,6 +198,18 @@ class reader {
         }
     }
 
+    /// A signed value as a zigzag varint: 0, -1, 1, -2 travel as 0, 1, 2, 3,
+    /// so a value near zero is short whatever its sign. The mapping is one to
+    /// one, so the canonical varint is the only spelling here too, and every
+    /// refusal is the one varint_u64 records. The decoding stays unsigned until
+    /// the final conversion, which C++20 defines as modular.
+    [[nodiscard]] constexpr std::optional<std::int64_t> varint_i64() noexcept {
+        const auto bits = varint_u64();
+        if (!bits) return std::nullopt;
+        const std::uint64_t sign = std::uint64_t{0} - (*bits & 1u);
+        return static_cast<std::int64_t>((*bits >> 1) ^ sign);
+    }
+
     /// Read a length prefix and then that many bytes — the shape that goes
     /// wrong most often, so it is one call rather than two.
     [[nodiscard]] constexpr std::optional<std::span<const std::byte>> length_prefixed_u16(
@@ -382,6 +394,15 @@ class writer {
             groups[size++] = static_cast<std::byte>(group);
         } while (value != 0);
         return bytes(std::span<const std::byte>(groups).first(size));
+    }
+
+    /// The zigzag form the reader's varint_i64 reads back, written by
+    /// varint_u64 and so minimal and all or nothing in the same way. The right
+    /// shift of a negative value is arithmetic in C++20: it is all ones, which
+    /// flips the shifted magnitude, and zero for everything else.
+    bool varint_i64(std::int64_t value) noexcept {
+        return varint_u64((static_cast<std::uint64_t>(value) << 1) ^
+                          static_cast<std::uint64_t>(value >> 63));
     }
 
     /// Write the payload's size as a prefix and then the payload, mirroring

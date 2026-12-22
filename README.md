@@ -92,6 +92,13 @@ ordinary `short_input`, wanting one group more than it had seen. The writer
 emits the minimal encoding all or nothing, so a buffer too small leaves
 `written()` where it stood rather than half a varint for someone to read back.
 
+`varint_i64` is the signed form: zigzag maps 0, -1, 1, -2 to 0, 1, 2, 3, so a
+value near zero stays short whatever its sign, and the result travels as a
+`varint_u64`. The mapping pairs every signed value with exactly one unsigned
+one, so the canonical rule carries over unchanged, and because the signed read
+goes through the unsigned one, every refusal is the same record at the same
+offset. The writer's `varint_i64` is all or nothing in the same way.
+
 **Bytes nobody asked for.** `expect_end()` is true only when the cursor is
 still `ok()` and sits exactly at the end of the input. Trailing bytes poison it
 like any other failure — `trailing_bytes`, with the count of what was left over
@@ -200,8 +207,9 @@ cannot be reached during constant evaluation: a read that walked off the end of
 the span would be a compile error instead, on every compiler, with or without
 sanitizers. The `static_assert` blocks at the top of the test files use that —
 a truncated `u32`, a length prefix that lies, an honest one, a trailing byte, a
-padded varint, a negative field and its two's complement bytes — and they cover
-exactly those inputs, not all inputs. The runtime tests still do the rest.
+padded varint, a negative field and its two's complement bytes, the first four
+zigzag varints — and they cover exactly those inputs, not all inputs. The
+runtime tests still do the rest.
 
 An integer is assembled from its bytes in the order that was asked for, rather
 than copied in and swapped, so the reader never consults the host's byte order
@@ -250,13 +258,13 @@ Early, and small on purpose.
 
 | | |
 |---|---|
-| Reading | `u8`/`u16`/`u32`/`u64` and two's complement `i8`/`i16`/`i32`/`i64` in either byte order, raw spans, `skip`, length-prefixed payloads, canonical `varint_u64`, `expect_end` — all `constexpr` |
+| Reading | `u8`/`u16`/`u32`/`u64` and two's complement `i8`/`i16`/`i32`/`i64` in either byte order, raw spans, `skip`, length-prefixed payloads, canonical `varint_u64` and zigzag `varint_i64`, `expect_end` — all `constexpr` |
 | Writing | the same set, bounds-checked, with a prefix and its payload written in one call, plus length slots reserved and back-patched for bodies whose size is not known yet, and a view of what was written |
 | Refusing | reading: short input, trailing bytes, varints that are non-canonical or overflow 64 bits. Writing: no room, a payload too long to count in its prefix or slot, a slot closed out of order, twice, or on another buffer |
 | Reporting | `refused()`: the first refusal, with the offset of the field it refused, the reason, and the sizes that disagreed |
 | Resuming | not a feature — a refused cursor stays refused, and more bytes mean a new reader over the whole record |
 | Checking | runtime tests under ASan and UBSan, a sweep over every three-call sequence of reader calls, and `static_assert` blocks the compiler evaluates |
-| Not yet | floating point, bit-level fields, zigzag varints, a `constexpr` writer, `std::expected` return type for C++23 users |
+| Not yet | floating point, bit-level fields, a `constexpr` writer, `std::expected` return type for C++23 users |
 
 ## Development
 
