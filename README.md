@@ -125,6 +125,16 @@ place and the signed and unsigned readers can never disagree about where the
 next field starts. The writer has the same four, writing the bytes the reader
 reads back — `-2` as a big-endian `i32` is `FF FF FF FE` and nothing else.
 
+**A float that changes on the way through.** `f32` and `f64` are the IEEE 754
+bits of a `float` and a `double`, read as the unsigned integer of the same width
+and reinterpreted with `std::bit_cast`, so the bounds check and the refusal are
+the integer ones. Nothing is rounded, normalised or compared: a NaN keeps its
+payload and a zero keeps its sign, bit for bit, in both directions. No bit
+pattern is refused either — whether a NaN or an infinity is acceptable in a
+field is a question for the format, not for the cursor. A platform whose `float`
+or `double` is not the 32- or 64-bit IEEE 754 type fails to compile rather than
+misreading.
+
 ## What it says when it refused
 
 `ok()` is enough to decide what to do; it is not enough to write the log line.
@@ -208,8 +218,8 @@ the span would be a compile error instead, on every compiler, with or without
 sanitizers. The `static_assert` blocks at the top of the test files use that —
 a truncated `u32`, a length prefix that lies, an honest one, a trailing byte, a
 padded varint, a negative field and its two's complement bytes, the first four
-zigzag varints — and they cover exactly those inputs, not all inputs. The
-runtime tests still do the rest.
+zigzag varints, `1.0f` from its published bytes — and they cover exactly those
+inputs, not all inputs. The runtime tests still do the rest.
 
 An integer is assembled from its bytes in the order that was asked for, rather
 than copied in and swapped, so the reader never consults the host's byte order
@@ -258,13 +268,13 @@ Early, and small on purpose.
 
 | | |
 |---|---|
-| Reading | `u8`/`u16`/`u32`/`u64` and two's complement `i8`/`i16`/`i32`/`i64` in either byte order, raw spans, `skip`, length-prefixed payloads, canonical `varint_u64` and zigzag `varint_i64`, `expect_end` — all `constexpr` |
-| Writing | the same set, bounds-checked, with a prefix and its payload written in one call, plus length slots reserved and back-patched for bodies whose size is not known yet, and a view of what was written |
+| Reading | `u8`/`u16`/`u32`/`u64`, two's complement `i8`/`i16`/`i32`/`i64` and IEEE 754 floating point `f32`/`f64` in either byte order, raw spans, `skip`, length-prefixed payloads, canonical `varint_u64` and zigzag `varint_i64`, `expect_end` — all `constexpr` |
+| Writing | the same set, floating point included, bounds-checked, with a prefix and its payload written in one call, plus length slots reserved and back-patched for bodies whose size is not known yet, and a view of what was written |
 | Refusing | reading: short input, trailing bytes, varints that are non-canonical or overflow 64 bits. Writing: no room, a payload too long to count in its prefix or slot, a slot closed out of order, twice, or on another buffer |
 | Reporting | `refused()`: the first refusal, with the offset of the field it refused, the reason, and the sizes that disagreed |
 | Resuming | not a feature — a refused cursor stays refused, and more bytes mean a new reader over the whole record |
 | Checking | runtime tests under ASan and UBSan, a sweep over every three-call sequence of reader calls, and `static_assert` blocks the compiler evaluates |
-| Not yet | floating point, bit-level fields, a `constexpr` writer, `std::expected` return type for C++23 users |
+| Not yet | bit-level fields, a `constexpr` writer, `std::expected` return type for C++23 users |
 
 ## Development
 

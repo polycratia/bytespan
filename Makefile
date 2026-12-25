@@ -11,9 +11,11 @@ test:
 	$(CXX) $(CXXFLAGS) $(SAN) tests/test_bytespan.cpp -o build/tests
 	$(CXX) $(CXXFLAGS) $(SAN) tests/test_edges.cpp -o build/edges
 	$(CXX) $(CXXFLAGS) $(SAN) tests/test_signed.cpp -o build/signed
+	$(CXX) $(CXXFLAGS) $(SAN) tests/test_float.cpp -o build/float
 	./build/tests
 	./build/edges
 	./build/signed
+	./build/float
 
 demo:
 	@mkdir -p build

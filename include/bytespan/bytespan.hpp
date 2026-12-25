@@ -30,6 +30,13 @@ namespace bytespan {
 
 enum class endian { little, big };
 
+// f32 and f64 hand the bits of a field straight to float and double, which is
+// only a reading of the field where those types are the IEEE 754 ones.
+static_assert(std::numeric_limits<float>::is_iec559 && sizeof(float) == sizeof(std::uint32_t),
+              "f32 requires float to be 32-bit IEEE 754");
+static_assert(std::numeric_limits<double>::is_iec559 && sizeof(double) == sizeof(std::uint64_t),
+              "f64 requires double to be 64-bit IEEE 754");
+
 /// Why a cursor refused.
 enum class reason {
     short_input,     ///< reader: the field needed more bytes than were left
@@ -163,6 +170,22 @@ class reader {
 
     [[nodiscard]] constexpr std::optional<std::int64_t> i64(endian order) noexcept {
         return read_signed<std::int64_t>(order);
+    }
+
+    /// The IEEE 754 bits of a float or a double, read as the unsigned integer
+    /// of the same width, so the bounds check and the refusal are that read's.
+    /// The bits are reinterpreted and never converted: a NaN keeps its payload
+    /// and a zero keeps its sign, and no bit pattern is refused.
+    [[nodiscard]] constexpr std::optional<float> f32(endian order) noexcept {
+        const auto bits = read<std::uint32_t>(order);
+        if (!bits) return std::nullopt;
+        return std::bit_cast<float>(*bits);
+    }
+
+    [[nodiscard]] constexpr std::optional<double> f64(endian order) noexcept {
+        const auto bits = read<std::uint64_t>(order);
+        if (!bits) return std::nullopt;
+        return std::bit_cast<double>(*bits);
     }
 
     /// Unsigned LEB128: seven bits to a byte, low group first, and only the
@@ -379,6 +402,16 @@ class writer {
     }
     bool i64(std::int64_t value, endian order) noexcept {
         return u64(static_cast<std::uint64_t>(value), order);
+    }
+
+    /// The IEEE 754 bits, written as the unsigned integer of the same width:
+    /// a NaN payload and the sign of a zero reach the buffer bit for bit, and
+    /// are what the reader's f32/f64 read back.
+    bool f32(float value, endian order) noexcept {
+        return put(std::bit_cast<std::uint32_t>(value), order);
+    }
+    bool f64(double value, endian order) noexcept {
+        return put(std::bit_cast<std::uint64_t>(value), order);
     }
 
     /// The minimal encoding the reader accepts, all or nothing: the groups are
