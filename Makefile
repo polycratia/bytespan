@@ -12,10 +12,12 @@ test:
 	$(CXX) $(CXXFLAGS) $(SAN) tests/test_edges.cpp -o build/edges
 	$(CXX) $(CXXFLAGS) $(SAN) tests/test_signed.cpp -o build/signed
 	$(CXX) $(CXXFLAGS) $(SAN) tests/test_float.cpp -o build/float
+	$(CXX) $(CXXFLAGS) $(SAN) tests/test_numeric.cpp -o build/numeric
 	./build/tests
 	./build/edges
 	./build/signed
 	./build/float
+	./build/numeric
 
 demo:
 	@mkdir -p build
